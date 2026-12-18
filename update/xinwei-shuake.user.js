@@ -3,7 +3,7 @@
 // @name:zh-CN   芯位科技·自动刷课助手
 // @name:en       Xinwei Auto Course Helper
 // @namespace     xinwei-shuake-helper
-// @version       1.6.0
+// @version       1.6.1
 // @description   芯位蜜线/芯位教育（beeline-ai.com）自动刷课：自动播放、静音、后台续播、按平台完成度切换下一节、跳过已完成/非视频节点、平台倍速、卡顿重试、进度与日志、可选 AI 作答视频弹题。参考雨课堂刷课助手的交互实现。
 // @author        DSH（参考 Niuwh/yuketang-jiaoben）
 // @license       GPL-3.0
@@ -33,7 +33,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.6.0';
+  const VERSION = '1.6.1';
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
   if (W.top !== W.self) return;
   if (W.__xinweiShuakeLoaded) return;
@@ -62,6 +62,7 @@
   const DEFAULTS = {
     mute: true,
     keepPlaying: true,
+    backgroundGuard: true,
     autoNext: true,
     skipDone: true,
     skipNonMedia: true,
@@ -99,6 +100,10 @@
       fields: [
         { key: 'mute', label: '自动静音', type: 'bool' },
         { key: 'keepPlaying', label: '被暂停后自动续播', type: 'bool' },
+        {
+          key: 'backgroundGuard', label: '后台运行保护（防挂机检测）', type: 'bool',
+          hint: '运行时让页面保持可见/聚焦，并定时模拟少量鼠标活动，减少最小化或切到其他窗口后被平台暂停、学习记录校验失败。若平台提示异常可关闭。'
+        },
         { key: 'autoNext', label: '自动切换下一节', type: 'bool' },
         { key: 'skipDone', label: '跳过已完成节点', type: 'bool' },
         { key: 'skipNonMedia', label: '跳过无考核标记的非视频节点（课件/资料等）', type: 'bool' },
@@ -253,6 +258,7 @@
     return {
       mute: bool('mute'),
       keepPlaying: bool('keepPlaying'),
+      backgroundGuard: bool('backgroundGuard'),
       autoNext: bool('autoNext'),
       skipDone: bool('skipDone'),
       skipNonMedia: bool('skipNonMedia'),
@@ -3677,6 +3683,7 @@
       W.setInterval(() => {
         try {
           saveRuntimeSnapshot();
+          maybeRunBackgroundActivity();
           if (S.running) {
             tick();
             return;
@@ -4624,6 +4631,102 @@
       };
     } catch (_) { /* 忽略 */ }
   }
+
+  /* ------------------------------ 后台运行保护 ------------------------------ */
+
+  let activityPulseDueAt = 0;
+  let lastBackgroundBlurLogAt = 0;
+
+  function installBackgroundGuard() {
+    try {
+      const proto = W.Document && W.Document.prototype;
+      if (proto) {
+        const overrideBoolean = (prop) => {
+          const desc = Object.getOwnPropertyDescriptor(proto, prop);
+          if (!desc || typeof desc.get !== 'function' || !desc.configurable) return;
+          const nativeGet = desc.get;
+          Object.defineProperty(proto, prop, {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get() { return CFG.backgroundGuard ? false : nativeGet.call(this); }
+          });
+        };
+        const overrideState = (prop) => {
+          const desc = Object.getOwnPropertyDescriptor(proto, prop);
+          if (!desc || typeof desc.get !== 'function' || !desc.configurable) return;
+          const nativeGet = desc.get;
+          Object.defineProperty(proto, prop, {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get() { return CFG.backgroundGuard ? 'visible' : nativeGet.call(this); }
+          });
+        };
+        overrideBoolean('hidden');
+        overrideBoolean('webkitHidden');
+        overrideState('visibilityState');
+        overrideState('webkitVisibilityState');
+        if (typeof proto.hasFocus === 'function') {
+          const nativeHasFocus = proto.hasFocus;
+          Object.defineProperty(proto, 'hasFocus', {
+            configurable: true,
+            writable: true,
+            value: function () { return CFG.backgroundGuard ? true : nativeHasFocus.call(this); }
+          });
+        }
+      }
+    } catch (_) { /* 忽略 */ }
+
+    try {
+      const guarded = () => !!(CFG.backgroundGuard && S.running);
+      W.addEventListener('blur', (event) => {
+        if (!guarded()) return;
+        event.stopImmediatePropagation();
+        const now = Date.now();
+        if (now - lastBackgroundBlurLogAt > 5 * 60 * 1000) {
+          lastBackgroundBlurLogAt = now;
+          log('窗口失去焦点，后台运行保护继续执行', 'info');
+        }
+      }, true);
+      DOC.addEventListener('visibilitychange', (event) => {
+        if (guarded()) event.stopImmediatePropagation();
+      }, true);
+      DOC.addEventListener('webkitvisibilitychange', (event) => {
+        if (guarded()) event.stopImmediatePropagation();
+      }, true);
+    } catch (_) { /* 忽略 */ }
+  }
+
+  function maybeRunBackgroundActivity(now) {
+    const ts = now || Date.now();
+    if (!CFG.backgroundGuard || !S.running) {
+      activityPulseDueAt = 0;
+      return;
+    }
+    if (S.quizVisible || S.modalOpen || S.userPaused || S.reloading) return;
+    if (!activityPulseDueAt) activityPulseDueAt = ts;
+    if (ts < activityPulseDueAt) return;
+    activityPulseDueAt = ts + 20000 + Math.floor(Math.random() * 25000);
+    try {
+      const media = pickMedia();
+      const target = media || DOC.querySelector('.video-player, .document-container-box, .content, #content') || DOC.body;
+      if (!target) return;
+      let rect = { left: 0, top: 0, width: Number(W.innerWidth) || 1, height: Number(W.innerHeight) || 1 };
+      try { rect = target.getBoundingClientRect(); } catch (_) { /* 忽略 */ }
+      const width = Number(rect.width) > 0 ? Number(rect.width) : (Number(W.innerWidth) || 1);
+      const height = Number(rect.height) > 0 ? Number(rect.height) : (Number(W.innerHeight) || 1);
+      const x = Math.round((Number(rect.left) || 0) + width * (0.2 + Math.random() * 0.6));
+      const y = Math.round((Number(rect.top) || 0) + height * (0.2 + Math.random() * 0.6));
+      const init = { bubbles: true, cancelable: true, view: W, clientX: x, clientY: y, screenX: x, screenY: y };
+      target.dispatchEvent(new W.MouseEvent('mousemove', init));
+      if (typeof W.PointerEvent === 'function') {
+        target.dispatchEvent(new W.PointerEvent('pointermove', Object.assign({
+          pointerType: 'mouse', pointerId: 1, isPrimary: true
+        }, init)));
+      }
+    } catch (_) { /* 忽略 */ }
+  }
+
+  installBackgroundGuard();
 
   /* ------------------------------ 启动 ------------------------------ */
 
