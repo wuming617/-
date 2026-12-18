@@ -1,7 +1,7 @@
 {
-  "version": "1.5.1",
+  "version": "1.6.0",
   "scriptUrl": "xinwei-shuake.user.js",
-  "sha256": "7ea70f5845567c83566d655cbb7cd3600ce37076ac546a36283b615f4605ae5c",
-  "notes": "1.5.1：持久化最近日志与上次停止/运行快照，便于排查不自动继续的问题",
-  "publishedAt": "2026-12-18T04:07:29.045Z"
+  "sha256": "ed956e6a27297e41c208fabd121f8c5b05648688695ddcd6a5fe48d792fb4a96",
+  "notes": "1.6.0：桌面版主面板新增",
+  "publishedAt": "2026-12-18T10:36:36.036Z"
 }

@@ -3,7 +3,7 @@
 // @name:zh-CN   芯位科技·自动刷课助手
 // @name:en       Xinwei Auto Course Helper
 // @namespace     xinwei-shuake-helper
-// @version       1.5.1
+// @version       1.6.0
 // @description   芯位蜜线/芯位教育（beeline-ai.com）自动刷课：自动播放、静音、后台续播、按平台完成度切换下一节、跳过已完成/非视频节点、平台倍速、卡顿重试、进度与日志、可选 AI 作答视频弹题。参考雨课堂刷课助手的交互实现。
 // @author        DSH（参考 Niuwh/yuketang-jiaoben）
 // @license       GPL-3.0
@@ -33,7 +33,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.5.1';
+  const VERSION = '1.6.0';
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
   if (W.top !== W.self) return;
   if (W.__xinweiShuakeLoaded) return;
@@ -4058,6 +4058,7 @@
   .xw-log-line.warn .xw-log-msg { color: #b45309; }
   .xw-log-line.error .xw-log-msg { color: #b91c1c; }
   .xw-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .xw-actions .xw-wide { grid-column: 1 / -1; }
   .xw-btn {
     appearance: none;
     border: 1px solid #dbe3ef;
@@ -4187,6 +4188,7 @@
         <button id="xwStop" class="xw-btn xw-danger" type="button" disabled>停止刷课</button>
         <button id="xwReload" class="xw-btn" type="button">重新加载</button>
         <button id="xwSettingsBtn" class="xw-btn" type="button">脚本设置</button>
+        <button id="xwUpdate" class="xw-btn xw-wide" type="button" title="检查刷课脚本更新（桌面版）">检查更新</button>
       </div>
     </div>
     <div id="xwViewSettings" hidden>
@@ -4201,6 +4203,7 @@
       <div class="xw-note">
         <b>说明：</b>脚本自动处理视频/音频节点，以及带考核状态标记的 PPT/课件（等就绪后停留再切换；无考核标记的课件平台不计进度，默认跳过）；视频弹题默认等待手动作答，开启自动作答后优先使用自动积累的本地题库，题库未命中且配置了 AI 才调用 AI；作业和考试不会自动提交。<br>
         平台默认不允许倍速的课程会保持 1×；强制倍速可能触发平台异常提示。停止后刷新页面不会自动恢复，需再次点击「开始刷课」。<br>
+        桌面版：启动时自动检查脚本更新，也可点主面板底部「检查更新」或菜单「帮助 → 检查脚本更新」。<br>
         <b>反馈：</b>如有问题，欢迎反馈 <a class="xw-link" href="mailto:huiy1100853@163.com">huiy1100853@163.com</a>。
       </div>
     </div>
@@ -4227,6 +4230,7 @@
         stop: byId('xwStop'),
         reload: byId('xwReload'),
         settingsBtn: byId('xwSettingsBtn'),
+        update: byId('xwUpdate'),
         back: byId('xwBack'),
         fields: byId('xwFields'),
         bankInfo: byId('xwBankInfo'),
@@ -4238,6 +4242,9 @@
         ver: byId('xwVer')
       };
       this.els.ver.textContent = 'v' + VERSION;
+      if (this.els.update) {
+        this.els.update.style.display = typeof W.__xwDesktopCheckUpdate === 'function' ? '' : 'none';
+      }
       DOC.documentElement.appendChild(host);
       this.built = true;
       S.ui = this;
@@ -4333,6 +4340,46 @@
       this.renderStatus();
     },
 
+    async checkUpdate() {
+      const button = this.els.update;
+      const api = W.__xwDesktopCheckUpdate;
+      if (!button || typeof api !== 'function' || button.disabled) return;
+      const original = button.textContent;
+      button.disabled = true;
+      button.textContent = '检查中…';
+      try {
+        const result = await api();
+        const status = result && result.status;
+        if (status === 'updated') {
+          const version = result.version ? ' v' + result.version : '';
+          log('已下载脚本更新' + version + '，刷新页面后生效', 'ok');
+          let reload = false;
+          try {
+            const detail = result.notes ? '\n\n' + result.notes : '';
+            reload = W.confirm('已下载脚本更新' + version + '。' + detail + '\n\n刷新页面后生效，现在就刷新吗？');
+          } catch (_) {
+            reload = false;
+          }
+          if (reload) {
+            if (S.running) Session.touchPending(true);
+            try { W.location.reload(); } catch (_) { /* 忽略 */ }
+            return;
+          }
+        } else if (status === 'up-to-date') {
+          log('当前脚本已是最新版本' + (result.version ? ' v' + result.version : ''), 'info');
+        } else if (status === 'disabled') {
+          log('当前未配置脚本更新地址', 'warn');
+        } else {
+          log('检查更新失败：' + (result && result.message ? result.message : '未知错误'), 'error');
+        }
+      } catch (error) {
+        log('检查更新失败：' + (error && error.message ? error.message : String(error)), 'error');
+      } finally {
+        button.disabled = false;
+        button.textContent = original;
+      }
+    },
+
     bind() {
       const { els, host } = this;
       els.start.addEventListener('click', () => {
@@ -4352,6 +4399,7 @@
       els.back.addEventListener('click', () => this.showView('main'));
       els.save.addEventListener('click', () => this.saveFields());
       els.reset.addEventListener('click', () => this.resetFields());
+      if (els.update) els.update.addEventListener('click', () => this.checkUpdate());
       els.diag.addEventListener('click', async () => {
         const button = els.diag;
         const original = button.textContent;
