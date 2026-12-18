@@ -1,7 +1,7 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "scriptUrl": "xinwei-shuake.user.js",
-  "sha256": "f4308d6d341b494afbe80db7afaf0e916e1515d3fb2f247f4c58d583c5ec82fe",
-  "notes": "1.5.0：增加反馈邮箱；完善桌面版在线更新配置",
-  "publishedAt": "2026-12-18T03:56:57.442Z"
+  "sha256": "7ea70f5845567c83566d655cbb7cd3600ce37076ac546a36283b615f4605ae5c",
+  "notes": "1.5.1：持久化最近日志与上次停止/运行快照，便于排查不自动继续的问题",
+  "publishedAt": "2026-12-18T04:07:29.045Z"
 }

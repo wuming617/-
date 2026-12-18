@@ -5,7 +5,7 @@
 - `update/xinwei-shuake.user.js`：当前刷课脚本
 - `update/latest.json`：更新清单
 
-当前版本：**v1.5.0**
+当前版本：**v1.5.1**
 
 桌面版启动时会读取 `update/latest.json`：
 

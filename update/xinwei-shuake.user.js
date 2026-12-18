@@ -3,7 +3,7 @@
 // @name:zh-CN   芯位科技·自动刷课助手
 // @name:en       Xinwei Auto Course Helper
 // @namespace     xinwei-shuake-helper
-// @version       1.5.0
+// @version       1.5.1
 // @description   芯位蜜线/芯位教育（beeline-ai.com）自动刷课：自动播放、静音、后台续播、按平台完成度切换下一节、跳过已完成/非视频节点、平台倍速、卡顿重试、进度与日志、可选 AI 作答视频弹题。参考雨课堂刷课助手的交互实现。
 // @author        DSH（参考 Niuwh/yuketang-jiaoben）
 // @license       GPL-3.0
@@ -33,7 +33,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.5.0';
+  const VERSION = '1.5.1';
   const W = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
   if (W.top !== W.self) return;
   if (W.__xinweiShuakeLoaded) return;
@@ -47,8 +47,12 @@
     retry: 'xw_shuake_retry_v1',
     bank: 'xw_shuake_bank_v1',
     autoCourse: 'xw_shuake_auto_course_v1',
-    mediaSkipped: 'xw_shuake_media_skipped_v1'
+    mediaSkipped: 'xw_shuake_media_skipped_v1',
+    logs: 'xw_shuake_logs_v1',
+    lastStop: 'xw_shuake_last_stop_v1',
+    runtime: 'xw_shuake_runtime_v1'
   };
+  const PAGE_SESSION_ID = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   const PENDING_TTL_MS = 30 * 60 * 1000;
   const ALERT_WINDOW_MS = 10 * 60 * 1000;
   const ALERT_LIMIT = 3;
@@ -328,6 +332,7 @@
     lastTickError: '',
     lastTickErrorAt: 0,
     lastKnownTitle: '',
+    autoStartNoticeKey: '',
     ui: null
   };
 
@@ -485,14 +490,41 @@
     S.ui.els.log.scrollTop = S.ui.els.log.scrollHeight;
   }
 
+  function readPersistentLogs() {
+    try {
+      const raw = storageGet(KEYS.logs, []);
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function persistLogEntry(entry) {
+    try {
+      const list = readPersistentLogs();
+      list.push({
+        ts: entry.ts,
+        t: entry.t,
+        msg: entry.msg,
+        level: entry.level,
+        sid: entry.sid
+      });
+      while (list.length > 240) list.shift();
+      storageSet(KEYS.logs, list);
+    } catch (_) { /* 忽略 */ }
+  }
+
   function log(message, level) {
     const entry = {
       t: timeString(),
+      ts: Date.now(),
       msg: String(message == null ? '' : message),
-      level: level || 'info'
+      level: level || 'info',
+      sid: PAGE_SESSION_ID
     };
     S.logs.push(entry);
     if (S.logs.length > 260) S.logs.shift();
+    persistLogEntry(entry);
     try {
       const fn = entry.level === 'error' ? console.error : entry.level === 'warn' ? console.warn : console.log;
       fn.call(console, '[芯位刷课] ' + entry.msg);
@@ -503,6 +535,68 @@
   function setStatus(kind, text) {
     S.status = { kind: kind || 'idle', text: text || '' };
     if (S.ui) S.ui.renderStatus();
+  }
+
+  let lastRuntimeSnapshotAt = 0;
+
+  function saveRuntimeSnapshot(force) {
+    const now = Date.now();
+    if (!force && now - lastRuntimeSnapshotAt < 15000) return;
+    lastRuntimeSnapshotAt = now;
+    try {
+      const media = pickMedia();
+      const id = lectureId();
+      storageSet(KEYS.runtime, {
+        ts: now,
+        time: new Date(now).toLocaleString('zh-CN', { hour12: false }),
+        version: VERSION,
+        sessionId: PAGE_SESSION_ID,
+        running: S.running,
+        status: { kind: S.status.kind, text: S.status.text },
+        route: routeString(),
+        courseKey: courseKey(),
+        lectureId: id,
+        currentIndex: S.currentIndex,
+        items: S.items.length,
+        itemKey: S.itemKey,
+        itemTitle: S.currentItem ? S.currentItem.title : (S.lastKnownTitle || ''),
+        progressPct: S.progressPct,
+        quizVisible: S.quizVisible,
+        modalOpen: S.modalOpen,
+        userPaused: S.userPaused,
+        reloading: S.reloading,
+        effectiveSpeed: S.effectiveSpeed,
+        endedAt: S.endedAt,
+        media: media ? {
+          currentTime: media.currentTime,
+          duration: media.duration,
+          paused: media.paused,
+          ended: media.ended,
+          readyState: media.readyState,
+          errorCode: media.error ? media.error.code : null
+        } : null
+      });
+    } catch (_) { /* 忽略 */ }
+  }
+
+  function saveLastStop(reason, kind) {
+    try {
+      storageSet(KEYS.lastStop, {
+        ts: Date.now(),
+        time: new Date().toLocaleString('zh-CN', { hour12: false }),
+        version: VERSION,
+        sessionId: PAGE_SESSION_ID,
+        reason: String(reason || ''),
+        kind: kind || 'idle',
+        route: routeString(),
+        courseKey: courseKey(),
+        lectureId: lectureId(),
+        currentIndex: S.currentIndex,
+        items: S.items.length,
+        itemTitle: S.currentItem ? S.currentItem.title : (S.lastKnownTitle || ''),
+        status: { kind: S.status.kind, text: S.status.text }
+      });
+    } catch (_) { /* 忽略 */ }
   }
 
   function renderStatus() {
@@ -2556,6 +2650,7 @@
     const message = reason + '，即将刷新页面续跑';
     log(message, 'warn');
     setStatus('wait', '正在刷新重试…');
+    saveRuntimeSnapshot(true);
     setTimeout(() => {
       if (S.running && S.token === token) {
         try {
@@ -3222,6 +3317,7 @@
     S.items = [];
     S.reloading = false;
     S.switchingCourse = false;
+    S.autoStartNoticeKey = '';
     S.lastAlertMsg = '';
     S.lastAlertAt = 0;
     S.lastTickError = '';
@@ -3234,6 +3330,7 @@
     log(reason || '开始刷课', 'ok');
     if (S.ui) S.ui.renderStatus();
     tick();
+    saveRuntimeSnapshot(true);
     return true;
   }
 
@@ -3257,7 +3354,10 @@
     S.progressPct = null;
     if (CFG.restoreOnStop) resetMediaState();
     S.status = { kind: kind === 'error' ? 'error' : 'idle', text: kind === 'error' ? '已停止（出错）' : '已停止' };
+    S.autoStartNoticeKey = '';
     log('已停止：' + (reason || '用户停止'), kind === 'error' ? 'error' : 'info');
+    saveLastStop(reason || '用户停止', kind);
+    saveRuntimeSnapshot(true);
     if (S.ui) S.ui.renderStatus();
   }
 
@@ -3576,6 +3676,7 @@
       this.installed = true;
       W.setInterval(() => {
         try {
+          saveRuntimeSnapshot();
           if (S.running) {
             tick();
             return;
@@ -3611,7 +3712,14 @@
     const pending = Session.pending();
     if (!pending) return false;
     const course = courseKey();
-    if (pending.course && pending.course !== course) return false;
+    if (pending.course && pending.course !== course) {
+      const noticeKey = 'course-mismatch|' + pending.course + '|' + course;
+      if (S.autoStartNoticeKey !== noticeKey) {
+        S.autoStartNoticeKey = noticeKey;
+        log('未完成会话属于另一门课程，当前课程不会自动续跑', 'info');
+      }
+      return false;
+    }
     return start('检测到未完成的刷课会话，自动续跑', { manual: false });
   }
 
@@ -3780,7 +3888,17 @@
         documentBoxes: $$('.document-container-box').length,
         popupDialog: $$('.popup-topic-dialog').length
       },
-      lastLogs: S.logs.slice(-20)
+      lastLogs: S.logs.slice(-20),
+      lastStop: storageGet(KEYS.lastStop, null),
+      lastSnapshot: storageGet(KEYS.runtime, null),
+      historyLogs: readPersistentLogs().slice(-120).map((entry) => ({
+        time: entry.ts ? new Date(Number(entry.ts)).toLocaleString('zh-CN', { hour12: false }) : entry.t,
+        ts: entry.ts,
+        timeText: entry.t,
+        msg: entry.msg,
+        level: entry.level,
+        sid: entry.sid
+      }))
     };
   }
 
@@ -4474,6 +4592,8 @@
       const pending = Session.pending();
       if (pending && !Session.isStopped()) {
         log('检测到未完成的刷课会话，进入课程学习页后会自动续跑', 'info');
+      } else if (Session.isStopped()) {
+        log('上次刷课已手动停止，不会自动续跑；需要续跑请点「开始刷课」', 'info');
       }
       setTimeout(maybeAutoStart, 800);
     } catch (error) {
